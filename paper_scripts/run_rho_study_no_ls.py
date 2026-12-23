@@ -16,6 +16,9 @@ from losses import RitzLSGDModel, WeakUzawaLSGDModel
 from models import HybridSirenNet
 
 # --- PARÁMETROS DEL PROBLEMA ---
+BC_TYPE = os.environ.get("RUNNS_BC", "poly").strip().lower()
+if BC_TYPE not in ("poly", "sine"):
+    raise ValueError(f"Unsupported RUNNS_BC={BC_TYPE!r}. Expected 'poly' or 'sine'.")
 LOW_PERC = 0.05
 HIGH_PERC = 0.95
 SOBOLEV_S = -1
@@ -112,7 +115,7 @@ for rho in rho_list:
     # --- PASO 0: BASE u0 ---
     net0 = HybridSirenNet(
         A=DOMAIN_A, B=DOMAIN_B, N=N_SIREN_NEURONS, n_layers=N_SIREN_LAYERS, 
-        kappa_min=k_min_0, kappa_max=k_max_0, seed=42, use_fourier=True
+        kappa_min=k_min_0, kappa_max=k_max_0, seed=42, use_fourier=True, bc_type=BC_TYPE
     )
     model0 = RitzLSGDModel(
         mc_adam, net0, SOURCE_ORIGINAL, EXACT, 
@@ -154,7 +157,7 @@ for rho in rho_list:
         
         net_k = HybridSirenNet(
             A=DOMAIN_A, B=DOMAIN_B, N=N_SIREN_NEURONS, n_layers=N_SIREN_LAYERS, 
-            kappa_min=k_min_0, kappa_max=k_max_0, seed=123+k, use_fourier=True
+            kappa_min=k_min_0, kappa_max=k_max_0, seed=123+k, use_fourier=True, bc_type=BC_TYPE
         )
         
         model_k = WeakUzawaLSGDModel(
@@ -207,7 +210,7 @@ for rho in rho_list:
     results[rho] = error_history
 
 # Exportar resultados a CSV
-CSV_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
+CSV_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results", BC_TYPE)
 os.makedirs(CSV_DIR, exist_ok=True)
 
 for rho, error_history in results.items():

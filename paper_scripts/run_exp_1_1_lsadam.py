@@ -16,7 +16,10 @@ from fourier_utils import dominant_frequency_analysis
 from fourier_utils import get_kappa_bounds_cumulative
 
 # --- PARÁMETRO DE CONFIGURACIÓN ---
-PLOTS_FLAG = "exp.2.1" 
+PLOTS_FLAG = "exp.2.1"
+BC_TYPE = os.environ.get("RUNNS_BC", "poly").strip().lower()
+if BC_TYPE not in ("poly", "sine"):
+    raise ValueError(f"Unsupported RUNNS_BC={BC_TYPE!r}. Expected 'poly' or 'sine'.")
 
 # Configuración de backend
 os.environ["KERAS_BACKEND"] = "jax"
@@ -126,7 +129,7 @@ net_ritz = HybridSirenNet(
       A=DOMAIN_A, B=DOMAIN_B, N=N_SIREN_NEURONS[0], n_layers=N_SIREN_LAYERS, 
       kappa_min=k_min_ritz, kappa_max=k_max_ritz, seed=42,
       first_kernel_initializer=first_kernel_initializer, first_bias_initializer=first_bias_initializer, 
-      hidden_activation=hidden_activation, kernel_initializer=kernel_initializer, bias_initializer=bias_initializer, use_fourier=True
+      hidden_activation=hidden_activation, kernel_initializer=kernel_initializer, bias_initializer=bias_initializer, use_fourier=True, bc_type=BC_TYPE
 )
 
 model_ritz = RitzLSGDModel(
@@ -207,7 +210,7 @@ net0 = HybridSirenNet(
       A=DOMAIN_A, B=DOMAIN_B, N=N_SIREN_NEURONS[0], n_layers=N_SIREN_LAYERS, 
       kappa_min=k_min_0, kappa_max=k_max_0, seed=42,
       first_kernel_initializer=first_kernel_initializer, first_bias_initializer=first_bias_initializer, 
-      hidden_activation=hidden_activation, kernel_initializer=kernel_initializer, bias_initializer=bias_initializer, use_fourier=True
+      hidden_activation=hidden_activation, kernel_initializer=kernel_initializer, bias_initializer=bias_initializer, use_fourier=True, bc_type=BC_TYPE
 )
 
 model0 = RitzLSGDModel(
@@ -309,7 +312,7 @@ for k in range(UZAWA_ITERATIONS):
           A=DOMAIN_A, B=DOMAIN_B, N=N_SIREN_NEURONS[k], n_layers=N_SIREN_LAYERS, 
           kappa_min=k_min_k, kappa_max=k_max_k, seed=123+k,
           first_kernel_initializer=first_kernel_initializer, first_bias_initializer=first_bias_initializer, 
-          hidden_activation=hidden_activation, kernel_initializer=kernel_initializer, bias_initializer=bias_initializer, use_fourier=True
+          hidden_activation=hidden_activation, kernel_initializer=kernel_initializer, bias_initializer=bias_initializer, use_fourier=True, bc_type=BC_TYPE
     )
     
     model_k = WeakUzawaLSGDModel(
@@ -496,7 +499,7 @@ plt.tight_layout()
 import pandas as pd
 import os
 
-CSV_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
+CSV_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results", BC_TYPE)
 os.makedirs(CSV_DIR, exist_ok=True)
 exp_name = "exp_1_1_lsadam"
 
