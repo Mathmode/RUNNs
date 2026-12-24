@@ -24,6 +24,7 @@ Outputs:
 
 import os
 import sys
+import time
 import pickle
 import jax
 import jax.numpy as jnp
@@ -42,14 +43,15 @@ if ROOT_DIR not in sys.path:
 from integration import MonteCarlo2D
 
 # --- CONFIGURACIÓN GLOBAL ---
-FORCE_RETRAIN = False
+FORCE_RETRAIN = True
 N_TEST = 100
+N_MESH = 95
 
 # Directorios de salida
 CSV_DIRS = [
-    os.path.join(ROOT_DIR, "results", "strong_2d", "csv_data"),
+    os.path.join(ROOT_DIR, "results", "strong_2d_mesh95", "csv_data"),
 ]
-CKPT_DIR = os.path.join(ROOT_DIR, "results", "strong_2d", "checkpoints")
+CKPT_DIR = os.path.join(ROOT_DIR, "results", "strong_2d_mesh95", "checkpoints")
 os.makedirs(CKPT_DIR, exist_ok=True)
 for d in CSV_DIRS:
     os.makedirs(d, exist_ok=True)
@@ -85,7 +87,7 @@ class StrongNet2D:
         
         # Pesos y Sesgos de Fourier entrenables (Wang et al.)
         W_in = jax.random.uniform(keys[0], shape=(2, self.n_fourier), minval=-1.0, maxval=1.0)
-        b_in = jax.random.uniform(keys[1], shape=(self.n_fourier,), minval=-jnp.pi, maxval=jnp.pi)
+        b_in = jax.random.uniform(keys[self.n_hidden + 2], shape=(self.n_fourier,), minval=-jnp.pi, maxval=jnp.pi)
         
         theta_H = [(W_in, b_in)]
         for i in range(self.n_hidden):
@@ -191,6 +193,13 @@ UZAWA_ITERS   = 2
 net = StrongNet2D(n_fourier=64, sigma_ff=2.0, n_hidden=4, neurons=20, activation=tanh_act)
 v_batch, lap_batch = get_batch_fns(net)
 
+net_large = StrongNet2D(n_fourier=64, sigma_ff=2.0, n_hidden=4, neurons=42, activation=tanh_act)
+v_batch_large, lap_batch_large = get_batch_fns(net_large)
+
+def count_trainable_params(theta_H, W_out):
+    leaves = jax.tree_util.tree_leaves(theta_H) + [W_out]
+    return int(sum(int(x.size) for x in leaves))
+
 def exact_fn(pts):
     return jnp.sin(jnp.pi * pts[:, 0]) * jnp.sin(jnp.pi * pts[:, 1])
 
@@ -226,7 +235,7 @@ def get_lap_u_k_fn(accumulated):
     return lap_u_k
 
 # --- Entrenamiento Híbrido ---
-def train_hybrid(kappas, theta_H, W_out, data_generator, lap_u_k_fn, epochs, lr, key, use_ls=True):
+def train_hybrid(kappas, theta_H, W_out, data_generator, lap_u_k_fn, epochs, lr, key, use_ls=True, lap_batch_fn=lap_batch):
     optimizer = optax.adam(lr)
     opt_state = optimizer.init((theta_H, W_out))
     
@@ -236,7 +245,7 @@ def train_hybrid(kappas, theta_H, W_out, data_generator, lap_u_k_fn, epochs, lr,
         f_val = source_fn(pts)
         lap_u = lap_u_k_fn(pts)
         
-        jac = jax.jacfwd(lap_batch, argnums=2)(kappas, th, jnp.zeros_like(W_out), pts)
+        jac = jax.jacfwd(lap_batch_fn, argnums=2)(kappas, th, jnp.zeros_like(W_out), pts)
         B_phi = jac.reshape(pts.shape[0], -1) 
         
         b = -(lap_u + f_val)
@@ -258,7 +267,7 @@ def train_hybrid(kappas, theta_H, W_out, data_generator, lap_u_k_fn, epochs, lr,
         
         def loss_fn(params):
             th_, wo_ = params
-            lap_delta = lap_batch(kappas, th_, wo_, pts)
+            lap_delta = lap_batch_fn(kappas, th_, wo_, pts)
             residual = lap_delta + lap_u + f_val
             return jnp.sum(w * residual**2)
             
@@ -270,7 +279,7 @@ def train_hybrid(kappas, theta_H, W_out, data_generator, lap_u_k_fn, epochs, lr,
 
     @jax.jit
     def compute_rel_error(th, wo):
-        lap_delta = lap_batch(kappas, th, wo, eval_pts)
+        lap_delta = lap_batch_fn(kappas, th, wo, eval_pts)
         lap_u = lap_u_k_fn(eval_pts)
         lap_total = lap_u + lap_delta
         err_sq = jnp.sum(w_eval * (lap_total - lap_exact_eval)**2)
@@ -284,7 +293,7 @@ def train_hybrid(kappas, theta_H, W_out, data_generator, lap_u_k_fn, epochs, lr,
             lap_u = lap_u_k_fn(pts)
             def loss_fn(p):
                 p_h, p_o = p
-                lap_delta = lap_batch(kappas, p_h, p_o, pts)
+                lap_delta = lap_batch_fn(kappas, p_h, p_o, pts)
                 residual = lap_delta + lap_u + f_val
                 return jnp.sum(w * residual**2)
             return jax.grad(loss_fn)((th_, wo_))
@@ -340,66 +349,108 @@ def train_hybrid(kappas, theta_H, W_out, data_generator, lap_u_k_fn, epochs, lr,
         W_out_ls = ls_step(theta_H, (pts, w))
         if not jnp.isnan(W_out_ls).any():
             W_out = W_out_ls
-        
-    return theta_H, W_out, history_err, history_var, history_var_epochs
+
+    final_err = float(compute_rel_error(theta_H, W_out))
+    return theta_H, W_out, history_err, history_var, history_var_epochs, final_err
 
 def main():
     print("\n=========================================================")
-    print("Running Experiment 5.4: 2D Strong Poisson (LS/Adam & Variance)")
+    print("Running Experiment 5.4: 2D Strong Poisson (N_MESH=95, Fair Comparison)")
     print("=========================================================")
     
     def lap_zero_fn(pts):
         return jnp.zeros(pts.shape[0])
 
-    mc = MonteCarlo2D(Nx=55, Ny=55, P=0)
+    mc = MonteCarlo2D(Nx=N_MESH, Ny=N_MESH, P=0)
+    print(f"[CHECK a] Integration mesh: {N_MESH}x{N_MESH} = {mc.N_cells} points (P={mc.order}) for ALL phases and PINNs.")
 
     # Checkpoint paths
-    ckpt_pinn = os.path.join(CKPT_DIR, "pinn_baseline.pkl")
-    ckpt_0    = os.path.join(CKPT_DIR, "phase_0.pkl")
+    ckpt_pinn       = os.path.join(CKPT_DIR, "pinn_baseline.pkl")
+    ckpt_pinn_large = os.path.join(CKPT_DIR, "pinn_large.pkl")
+    ckpt_0          = os.path.join(CKPT_DIR, "phase_0.pkl")
 
     key_master = jax.random.PRNGKey(42)
     key_init_pinn_uzawa, key_train_pinn_uzawa = jax.random.split(key_master)
     _, subkey = jax.random.split(key_init_pinn_uzawa)
 
-    # --- PINN BASELINE ---
-    print("\n--- 1. PINN Baseline (2000 Epochs) ---")
     EPOCHS_TOTAL_PINN = EPOCHS_PHASE0 + UZAWA_ITERS * EPOCHS_CORR
+
+    # --- 1. PINN SMALL BASELINE ---
+    print(f"\n--- 1. PINN Small Baseline ({EPOCHS_TOTAL_PINN} Epochs, neurons=20, {mc.N_cells} pts) ---")
+    t0_pinn = time.perf_counter()
     if os.path.exists(ckpt_pinn) and not FORCE_RETRAIN:
-        print("  > Cargando PINN Baseline desde checkpoint...")
+        print("  > Cargando PINN Small desde checkpoint...")
         with open(ckpt_pinn, "rb") as f:
-            kappas_pinn, theta_H_pinn, wo_pinn, hist_pinn, var_pinn, var_ep_pinn = pickle.load(f)
+            kappas_pinn, theta_H_pinn, wo_pinn, hist_pinn, var_pinn, var_ep_pinn, final_err_pinn, time_pinn = pickle.load(f)
     else:
         kappas_pinn, theta_H_pinn, wo_pinn = net.init_params(subkey, k_min=1.0, k_max=10.0)
-        theta_H_pinn, wo_pinn, hist_pinn, var_pinn, var_ep_pinn = train_hybrid(
-            kappas_pinn, theta_H_pinn, wo_pinn, mc, lap_zero_fn, EPOCHS_TOTAL_PINN, LR_PHASE0, key_train_pinn_uzawa, use_ls=True
+        n_params_small = count_trainable_params(theta_H_pinn, wo_pinn)
+        print(f"  > Trainable params (PINN small, excl. kappas): {n_params_small}")
+        theta_H_pinn, wo_pinn, hist_pinn, var_pinn, var_ep_pinn, final_err_pinn = train_hybrid(
+            kappas_pinn, theta_H_pinn, wo_pinn, mc, lap_zero_fn, EPOCHS_TOTAL_PINN, LR_PHASE0, key_train_pinn_uzawa, use_ls=True, lap_batch_fn=lap_batch
         )
+        time_pinn = time.perf_counter() - t0_pinn
         with open(ckpt_pinn, "wb") as f:
-            pickle.dump((kappas_pinn, theta_H_pinn, wo_pinn, hist_pinn, var_pinn, var_ep_pinn), f)
+            pickle.dump((kappas_pinn, theta_H_pinn, wo_pinn, hist_pinn, var_pinn, var_ep_pinn, final_err_pinn, time_pinn), f)
+    print(f"  > PINN Small post-LS final H2 error: {final_err_pinn:.6f}% | Time: {time_pinn:.2f}s")
 
-    # --- UZAWA PHASE 0 ---
-    print("\n--- 2. Uzawa Phase 0 (u^0) ---")
+    # --- 1b. PINN LARGE BASELINE ---
+    print(f"\n--- 1b. PINN Large Baseline ({EPOCHS_TOTAL_PINN} Epochs, neurons=42, {mc.N_cells} pts) ---")
+    t0_pinn_large = time.perf_counter()
+    if os.path.exists(ckpt_pinn_large) and not FORCE_RETRAIN:
+        print("  > Cargando PINN Large desde checkpoint...")
+        with open(ckpt_pinn_large, "rb") as f:
+            kappas_pinn_l, theta_H_pinn_l, wo_pinn_l, hist_pinn_l, var_pinn_l, var_ep_pinn_l, final_err_pinn_l, time_pinn_l = pickle.load(f)
+    else:
+        kappas_pinn_l, theta_H_pinn_l, wo_pinn_l = net_large.init_params(subkey, k_min=1.0, k_max=10.0)
+        n_params_large = count_trainable_params(theta_H_pinn_l, wo_pinn_l)
+        print(f"  > Trainable params (PINN large, excl. kappas): {n_params_large}")
+        theta_H_pinn_l, wo_pinn_l, hist_pinn_l, var_pinn_l, var_ep_pinn_l, final_err_pinn_l = train_hybrid(
+            kappas_pinn_l, theta_H_pinn_l, wo_pinn_l, mc, lap_zero_fn, EPOCHS_TOTAL_PINN, LR_PHASE0, key_train_pinn_uzawa, use_ls=True, lap_batch_fn=lap_batch_large
+        )
+        time_pinn_l = time.perf_counter() - t0_pinn_large
+        with open(ckpt_pinn_large, "wb") as f:
+            pickle.dump((kappas_pinn_l, theta_H_pinn_l, wo_pinn_l, hist_pinn_l, var_pinn_l, var_ep_pinn_l, final_err_pinn_l, time_pinn_l), f)
+    print(f"  > PINN Large post-LS final H2 error: {final_err_pinn_l:.6f}% | Time: {time_pinn_l:.2f}s")
+
+    # --- 2. UZAWA PHASE 0 ---
+    print(f"\n--- 2. Uzawa Phase 0 (u^0, {EPOCHS_PHASE0} Epochs, neurons=20, {mc.N_cells} pts) ---")
     key, subkey = jax.random.split(key_init_pinn_uzawa)
+    t0_u0 = time.perf_counter()
     if os.path.exists(ckpt_0) and not FORCE_RETRAIN:
         print("  > Cargando Fase 0 desde checkpoint...")
         with open(ckpt_0, "rb") as f:
-            kappas0, theta_H0, wo0, hist_u0, var_u0, var_ep_u0 = pickle.load(f)
+            kappas0, theta_H0, wo0, hist_u0, var_u0, var_ep_u0, final_err_u0, time_u0 = pickle.load(f)
     else:
         kappas0, theta_H0, wo0 = net.init_params(subkey, k_min=1.0, k_max=10.0)
-        theta_H0, wo0, hist_u0, var_u0, var_ep_u0 = train_hybrid(
-            kappas0, theta_H0, wo0, mc, lap_zero_fn, EPOCHS_PHASE0, LR_PHASE0, key_train_pinn_uzawa, use_ls=True
+        theta_H0, wo0, hist_u0, var_u0, var_ep_u0, final_err_u0 = train_hybrid(
+            kappas0, theta_H0, wo0, mc, lap_zero_fn, EPOCHS_PHASE0, LR_PHASE0, key_train_pinn_uzawa, use_ls=True, lap_batch_fn=lap_batch
         )
+        time_u0 = time.perf_counter() - t0_u0
         with open(ckpt_0, "wb") as f:
-            pickle.dump((kappas0, theta_H0, wo0, hist_u0, var_u0, var_ep_u0), f)
+            pickle.dump((kappas0, theta_H0, wo0, hist_u0, var_u0, var_ep_u0, final_err_u0, time_u0), f)
+    print(f"  > Phase 0 (u^0) post-LS final H2 error: {final_err_u0:.6f}% | Time: {time_u0:.2f}s")
+
+    # [CHECK c] PINN small vs u^0 in first 2000 epochs
+    n_err_0 = len(hist_u0)
+    n_var_0 = len(var_u0)
+    max_err_diff = float(np.max(np.abs(np.array(hist_pinn[:n_err_0]) - np.array(hist_u0))))
+    max_var_diff = float(np.max(np.abs(np.array(var_pinn[:n_var_0]) - np.array(var_u0))))
+    print(f"[CHECK c] PINN small vs u^0 (first {EPOCHS_PHASE0} epochs): max |err diff| = {max_err_diff:.3e}, max |var diff| = {max_var_diff:.3e}")
+    if max_err_diff > 1e-10 or max_var_diff > 1e-8:
+        raise RuntimeError(f"CHECK c FAILED: PINN small and u^0 diverged in first 2000 epochs (err_diff={max_err_diff}, var_diff={max_var_diff})")
 
     accumulated = [(kappas0, theta_H0, wo0 / RHO)] 
     hist_uzawa = hist_u0.copy()
+    uzawa_phase_times = [time_u0]
+    uzawa_post_ls_errs = [final_err_u0]
 
-    # --- UZAWA ITERATIONS ---
+    # --- 3. UZAWA ITERATIONS ---
     delta_visualizations = []
-    mesh_sizes = [75, 95]
+    ncpsd_log = []
 
     for k in range(UZAWA_ITERS):
-        print(f"\n--- 3. Uzawa Iteration k={k+1} (Correction delta^{k}) ---")
+        print(f"\n--- 3. Uzawa Iteration k={k+1} (Correction delta^{k}, {mc.N_cells} pts) ---")
         lap_u_k = get_lap_u_k_fn(accumulated)
         u_k_eval = get_u_k_fn(accumulated)(eval_pts)
         e_k_eval = u_exact_eval - u_k_eval
@@ -416,17 +467,20 @@ def main():
             N_pad_kappa = 1024
             low_p = 0.01
 
+        high_p = 0.75
         k_min_k, k_max_k = get_kappa_bounds_2d_ncpsd(
             residual_fn=residual_k_fn,
-            a=-1.0, b=1.0, N=N_kappa, N_pad=N_pad_kappa, low_perc=low_p, high_perc=0.75, s=0
+            a=-1.0, b=1.0, N=N_kappa, N_pad=N_pad_kappa, low_perc=low_p, high_perc=high_p, s=0
         )
-        print(f"  > NCPSD Bounds: kappa in [{k_min_k:.2f}, {k_max_k:.2f}]")
+        print(f"[CHECK e] delta^{k} NCPSD: N={N_kappa}, N_pad={N_pad_kappa}, s=0, percentiles=[{low_p}, {high_p}] -> kappa in [{k_min_k:.4f}, {k_max_k:.4f}]")
+        ncpsd_log.append((k, N_kappa, N_pad_kappa, low_p, high_p, k_min_k, k_max_k))
         
         ckpt_k = os.path.join(CKPT_DIR, f"phase_{k+1}.pkl")
+        t0_k = time.perf_counter()
         if os.path.exists(ckpt_k) and not FORCE_RETRAIN:
             print(f"  > Cargando Fase {k+1} desde checkpoint...")
             with open(ckpt_k, "rb") as f:
-                kappas_k, theta_H_k, wo_k, hist_k, var_k, var_ep_k, delta_vis_k = pickle.load(f)
+                kappas_k, theta_H_k, wo_k, hist_k, var_k, var_ep_k, delta_vis_k, final_err_k, time_k = pickle.load(f)
                 delta_visualizations.append(delta_vis_k)
         else:
             key_init_k = jax.random.PRNGKey(123 + k)
@@ -434,13 +488,12 @@ def main():
             kappas_k, theta_H_k, wo_k = net_k.init_params(key_init_k, k_min=k_min_k, k_max=k_max_k)
             
             current_lr = LR_CORR
-            N_k = mesh_sizes[min(k, len(mesh_sizes)-1)]
-            mc_k = MonteCarlo2D(Nx=N_k, Ny=N_k, P=0)
-            print(f"  > Densidad de integración: {N_k}x{N_k} ({N_k**2} puntos)")
+            print(f"  > Densidad de integración: {N_MESH}x{N_MESH} ({mc.N_cells} puntos, P={mc.order})")
             
-            theta_H_k, wo_k, hist_k, var_k, var_ep_k = train_hybrid(
-                kappas_k, theta_H_k, wo_k, mc_k, lap_u_k, EPOCHS_CORR, current_lr, key_train_pinn_uzawa, use_ls=True
+            theta_H_k, wo_k, hist_k, var_k, var_ep_k, final_err_k = train_hybrid(
+                kappas_k, theta_H_k, wo_k, mc, lap_u_k, EPOCHS_CORR, current_lr, key_train_pinn_uzawa, use_ls=True, lap_batch_fn=lap_batch
             )
+            time_k = time.perf_counter() - t0_k
             
             delta_k_eval = v_batch(kappas_k, theta_H_k, wo_k, eval_pts)
             r_true_eval = lap_u_k(eval_pts) + source_fn(eval_pts)
@@ -449,14 +502,24 @@ def main():
             delta_visualizations.append(delta_vis_k)
             
             with open(ckpt_k, "wb") as f:
-                pickle.dump((kappas_k, theta_H_k, wo_k, hist_k, var_k, var_ep_k, delta_vis_k), f)
+                pickle.dump((kappas_k, theta_H_k, wo_k, hist_k, var_k, var_ep_k, delta_vis_k, final_err_k, time_k), f)
+        print(f"  > Phase {k+1} (delta^{k}) post-LS final H2 error: {final_err_k:.6f}% | Time: {time_k:.2f}s")
         
         accumulated.append((kappas_k, theta_H_k, wo_k))
         hist_uzawa.extend(hist_k)
+        uzawa_phase_times.append(time_k)
+        uzawa_post_ls_errs.append(final_err_k)
+
+    # [CHECK b] Parameter counts (excl. kappas)
+    n_p_small = count_trainable_params(theta_H_pinn, wo_pinn)
+    n_p_large = count_trainable_params(theta_H_pinn_l, wo_pinn_l)
+    n_p_runns = sum(count_trainable_params(th, wo) for _, th, wo in accumulated)
+    print(f"\n[CHECK b] Trainable params (excl. kappas): small={n_p_small}, RUNNs(total)={n_p_runns}, PINN_large={n_p_large}")
 
     # --- Evaluaciones Finales ---
-    epochs_pinn = np.arange(0, len(hist_pinn)) * 10
-    epochs_uzawa = np.arange(0, len(hist_uzawa)) * 10
+    epochs_pinn   = np.arange(0, len(hist_pinn)) * 10
+    epochs_pinn_l = np.arange(0, len(hist_pinn_l)) * 10
+    epochs_uzawa  = np.arange(0, len(hist_uzawa)) * 10
 
     full_var_history = list(var_u0)
     full_var_epochs = list(var_ep_u0)
@@ -469,18 +532,35 @@ def main():
 
     u_final = get_u_k_fn(accumulated)(eval_pts)
     u_pinn_eval = v_batch(kappas_pinn, theta_H_pinn, wo_pinn, eval_pts)
-    error_pinn = u_exact_eval - u_pinn_eval
+    u_pinn_l_eval = v_batch_large(kappas_pinn_l, theta_H_pinn_l, wo_pinn_l, eval_pts)
+    error_pinn   = u_exact_eval - u_pinn_eval
+    error_pinn_l = u_exact_eval - u_pinn_l_eval
+    error_runns  = u_exact_eval - u_final
+
+    # [CHECK d] Pointwise error on boundary and full domain
+    bdy_mask = (np.abs(np.array(eval_pts[:, 0])) >= 1.0 - 1e-12) | (np.abs(np.array(eval_pts[:, 1])) >= 1.0 - 1e-12)
+    for name, err_arr in [("PINN_small", np.array(error_pinn)), ("PINN_large", np.array(error_pinn_l)), ("RUNNs", np.array(error_runns))]:
+        max_bdy = float(np.max(np.abs(err_arr[bdy_mask])))
+        max_dom = float(np.max(np.abs(err_arr)))
+        print(f"[CHECK d] {name:10s}: max |err| on boundary = {max_bdy:.3e}, max |err| on domain = {max_dom:.6e}")
 
     # --- DataFrames a Guardar ---
-    df_conv_pinn = pd.DataFrame({'Epoch': epochs_pinn, 'Error_H2': hist_pinn})
-    df_conv_uzawa = pd.DataFrame({'Epoch': epochs_uzawa, 'Error_H2': hist_uzawa})
-    df_var = pd.DataFrame({'Epoch': full_var_epochs, 'Variance': full_var_history})
-    df_var_pinn = pd.DataFrame({'Epoch': var_ep_pinn, 'Variance': var_pinn})
+    df_conv_pinn   = pd.DataFrame({'Epoch': epochs_pinn, 'Error_H2': hist_pinn})
+    df_conv_pinn_l = pd.DataFrame({'Epoch': epochs_pinn_l, 'Error_H2': hist_pinn_l})
+    df_conv_uzawa  = pd.DataFrame({'Epoch': epochs_uzawa, 'Error_H2': hist_uzawa})
+    df_var         = pd.DataFrame({'Epoch': full_var_epochs, 'Variance': full_var_history})
+    df_var_pinn    = pd.DataFrame({'Epoch': var_ep_pinn, 'Variance': var_pinn})
+    df_var_pinn_l  = pd.DataFrame({'Epoch': var_ep_pinn_l, 'Variance': var_pinn_l})
     
     df_pinn_err = pd.DataFrame({
         'x': XE.ravel(),
         'y': YE.ravel(),
         'error_pinn': error_pinn.ravel()
+    })
+    df_pinn_l_err = pd.DataFrame({
+        'x': XE.ravel(),
+        'y': YE.ravel(),
+        'error_pinn': error_pinn_l.ravel()
     })
     
     df_sol = pd.DataFrame({
@@ -488,19 +568,31 @@ def main():
         'y': YE.ravel(),
         'u_exact': u_exact_eval.ravel(),
         'u_pred': u_final.ravel(),
-        'error': (u_exact_eval - u_final).ravel()
+        'error': error_runns.ravel()
     })
+
+    df_summary = pd.DataFrame([
+        {'model': 'PINN_small', 'params': n_p_small, 'time_s': time_pinn, 'post_ls_err_H2': final_err_pinn, 'max_bdy_err': float(np.max(np.abs(np.array(error_pinn)[bdy_mask]))), 'max_dom_err': float(np.max(np.abs(np.array(error_pinn))))},
+        {'model': 'PINN_large', 'params': n_p_large, 'time_s': time_pinn_l, 'post_ls_err_H2': final_err_pinn_l, 'max_bdy_err': float(np.max(np.abs(np.array(error_pinn_l)[bdy_mask]))), 'max_dom_err': float(np.max(np.abs(np.array(error_pinn_l))))},
+        {'model': 'RUNNs_phase0', 'params': n_p_small, 'time_s': uzawa_phase_times[0], 'post_ls_err_H2': uzawa_post_ls_errs[0], 'max_bdy_err': np.nan, 'max_dom_err': np.nan},
+        {'model': 'RUNNs_phase1', 'params': 2 * n_p_small, 'time_s': sum(uzawa_phase_times[:2]), 'post_ls_err_H2': uzawa_post_ls_errs[1], 'max_bdy_err': np.nan, 'max_dom_err': np.nan},
+        {'model': 'RUNNs_final', 'params': n_p_runns, 'time_s': sum(uzawa_phase_times), 'post_ls_err_H2': uzawa_post_ls_errs[2], 'max_bdy_err': float(np.max(np.abs(np.array(error_runns)[bdy_mask]))), 'max_dom_err': float(np.max(np.abs(np.array(error_runns))))},
+    ])
 
     # Guardar en todas las rutas requeridas
     print("\n--- Guardando archivos CSV ---")
     for out_dir in CSV_DIRS:
         os.makedirs(out_dir, exist_ok=True)
         df_conv_pinn.to_csv(os.path.join(out_dir, "convergence_pinn.csv"), index=False)
+        df_conv_pinn_l.to_csv(os.path.join(out_dir, "convergence_pinn_large.csv"), index=False)
         df_conv_uzawa.to_csv(os.path.join(out_dir, "convergence_uzawa.csv"), index=False)
         df_var.to_csv(os.path.join(out_dir, "grad_variance.csv"), index=False)
         df_var_pinn.to_csv(os.path.join(out_dir, "grad_variance_pinn.csv"), index=False)
+        df_var_pinn_l.to_csv(os.path.join(out_dir, "grad_variance_pinn_large.csv"), index=False)
         df_pinn_err.to_csv(os.path.join(out_dir, "heatmap_pinn.csv"), index=False, sep='\t')
+        df_pinn_l_err.to_csv(os.path.join(out_dir, "heatmap_pinn_large.csv"), index=False, sep='\t')
         df_sol.to_csv(os.path.join(out_dir, "solution_final.csv"), index=False, sep='\t')
+        df_summary.to_csv(os.path.join(out_dir, "summary_mesh95.csv"), index=False)
         
         # Heatmaps para cada k
         for _, (e_k, d_k, r_true, r_approx, k, _, _) in enumerate(delta_visualizations):
@@ -517,7 +609,7 @@ def main():
         print(f"  [OK] CSVs exportados a {out_dir}")
 
     print("\n=========================================================")
-    print("Experiment 5.4 finished successfully!")
+    print("Experiment 5.4 (N_MESH=95) finished successfully!")
     print("=========================================================")
 
 if __name__ == "__main__":
