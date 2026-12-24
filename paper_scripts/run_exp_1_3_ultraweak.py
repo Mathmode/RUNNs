@@ -40,6 +40,9 @@ plt.rc('font', family='serif', size=12)
 plt.rc('lines', linewidth=1.5)
 plt.rc('axes', grid=True)
 PLOTS_FLAG = "ultraweak_strong_residual_h2"
+BC_TYPE = os.environ.get("RUNNS_BC", "poly").strip().lower()
+if BC_TYPE not in ("poly", "sine"):
+    raise ValueError(f"Unsupported RUNNS_BC={BC_TYPE!r}. Expected 'poly' or 'sine'.")
 
 # =============================================================================
 # 1. PARÁMETROS
@@ -359,6 +362,7 @@ for k in range(UZAWA_ITERATIONS):
         seed=1000 + k + 1,
         impose_bc=True,
         use_fourier=True,
+        bc_type=BC_TYPE,
         hidden_activation=ACTIVATION_FN,
         kernel_initializer=KERNEL_INITIALIZER,
         bias_initializer=BIAS_INITIALIZER,
@@ -792,7 +796,7 @@ print("\nSCRIPT FINALIZADO CON ÉXITO.")
 import pandas as pd
 import os
 
-CSV_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
+CSV_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results", BC_TYPE)
 os.makedirs(CSV_DIR, exist_ok=True)
 exp_name = "exp_1_3_ultraweak"
 
