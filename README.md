@@ -45,7 +45,7 @@ The 1D experiments (`5.1`–`5.3`) use **Keras 3 with the JAX backend** in `floa
 | `losses.py` | `RitzLSGDModel`, `WeakUzawaLSGDModel`, `AdjointRitzModel`, `DipoleUltraWeakUzawaLSGDModel` | Variational energy functionals and custom training steps combining closed-form linear least-squares projections with Adam updates. |
 | `linear_solvers.py` | `solve_least_squares_jacobi_jitter`, `solve_least_squares_jacobi_svd` | Numerically stable Jacobi-preconditioned solvers for the linear output-layer least-squares subproblem. |
 | `integration.py` | `MonteCarlo1D`, `MonteCarlo2D`, `make_data_generator`, `make_dual_data_generator` | Stratified stochastic quadrature rules (1D/2D) and Keras data generators for training and residual evaluation. |
-| `importance_sampling.py` | `ImportanceSamplingMC1D`, `make_graded_grid` | Graded-grid importance sampling quadrature concentrated near the singularity for the $H^{-2}$ ultra-weak problem. |
+| `importance_sampling.py` | `ImportanceSamplingMC1D`, `make_graded_grid` | Graded-grid importance sampling quadrature concentrated near the singularity for singular sources (not used in the paper experiments). |
 | `equispaced_initializer.py` | `EquispacedKernelInitializer`, `EquispacedBiasInitializer` | Deterministic equispaced initialization for $\text{ReLU}^3$ adjoint networks. |
 | `fourier_utils.py` | `dominant_frequency_analysis`, `get_kappa_bounds_cumulative` | FFT and Sobolev-weighted Normalized Cumulative Power Spectral Density (NCPSD) to select Fourier bandwidths $[\omega_{\min}, \omega_{\max}]$ per Uzawa phase. |
 | `callbacks.py` | `GlobalH1ErrorCallback`, `LossVarianceCallback`, `GradientVarianceCallback` | Epoch-wise global error tracking and stochastic loss/gradient variance monitoring. |
@@ -54,7 +54,7 @@ The 1D experiments (`5.1`–`5.3`) use **Keras 3 with the JAX backend** in `floa
 
 ## Paper Experiments & Outputs
 
-All scripts automatically export their CSV results to `./results/` (gitignored):
+All scripts automatically export their CSV results to `./results/` (gitignored). The 1D scripts write to `./results/poly/`:
 
 | Section | Experiment | Script | Output Files (`results/`) |
 | :--- | :--- | :--- | :--- |
@@ -63,7 +63,7 @@ All scripts automatically export their CSV results to `./results/` (gitignored):
 | **5.1.3** | 1D High-Frequency Poisson ($\sin(40\pi x)$) | `paper_scripts/run_exp_1_2_highfreq.py` | `convergence*_exp_1_2_highfreq.csv`, `final_error_exp_1_2_highfreq.csv`, `error_correction_exp_1_2_highfreq_k*.csv`, `ncpsd_exp_1_2_highfreq_phase*.csv` |
 | **5.2** | Uzawa step-size $\rho$ sensitivity | `paper_scripts/run_rho_study.py`<br>`paper_scripts/run_rho_study_no_ls.py` | `convergence_rho_*.csv`<br>`convergence_rho_no_ls_*.csv` |
 | **5.3** | 1D Ultra-Weak Poisson ($-u'' = \delta' \in H^{-2}$) | `paper_scripts/run_exp_1_3_ultraweak.py` | `convergence*_exp_1_3_ultraweak.csv`, `final_error_exp_1_3_ultraweak.csv`, `error_correction_exp_1_3_ultraweak_k*.csv`, `ncpsd_exp_1_3_ultraweak_phase*.csv` |
-| **5.4** | 2D Strong Poisson & passive variance reduction | `paper_scripts/run_exp_strong_2d.py` | `results/strong_2d/csv_data/{convergence_*,grad_variance*,heatmap_*,solution_final}.csv` and checkpoints in `results/strong_2d/checkpoints/` |
+| **5.4** | 2D Strong Poisson & passive variance reduction | `paper_scripts/run_exp_strong_2d.py` | `results/strong_2d_mesh95/csv_data/{convergence_*,grad_variance*,heatmap_*,solution_final}.csv` and checkpoints in `results/strong_2d_mesh95/checkpoints/` |
 
 ---
 
